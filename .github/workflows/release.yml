@@ -119,7 +119,7 @@ jobs:
           file: xui-agent-linux-${{ matrix.platform }}.tar.gz*
           file_glob: true
           overwrite: true
-          prerelease: true
+          prerelease: false
 
   # =================================
   # Publish rolling dev release

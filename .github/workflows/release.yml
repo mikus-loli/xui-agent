@@ -67,11 +67,10 @@ jobs:
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
             LDFLAGS="$LDFLAGS -X github.com/mikus-loli/xui-agent/internal/agent.Commit=${GITHUB_SHA::8}"
           fi
-          go build -buildvcs=true -tags "$TAGS" -ldflags "$LDFLAGS" -o xui-agent -v ./cmd/xui-agent
-
-          mkdir xui-agent
-          cp xui-agent xui-agent/
-          mkdir xui-agent/bin
+          # Build straight into the bundle dir: the tarball root is xui-agent/,
+          # so a bare -o xui-agent would make the later mkdir collide.
+          mkdir -p xui-agent/bin
+          go build -buildvcs=true -tags "$TAGS" -ldflags "$LDFLAGS" -o xui-agent/xui-agent -v ./cmd/xui-agent
           cd xui-agent/bin
 
           # Download Xray core for this platform (asset name matches the

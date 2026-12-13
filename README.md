@@ -45,8 +45,8 @@ default to this repository and `dev-latest`.
 
 ## Releases and updates
 
-- Every push to `main` republishes the rolling pre-release tag `dev-latest`
-  with per-commit builds for `amd64`, `arm64`, `armv7`, `armv6`, `armv5`, `386`
+- A push to `main` that touches the code republishes the rolling pre-release tag
+  `dev-latest` with per-commit builds for `amd64`, `arm64`, `armv7`, `armv6`, `armv5`, `386`
   and `s390x`, bundling the matching Xray core and geo data.
 - Tags matching `v*.*.*` publish a stable release from that commit.
 - An agent installed from a given tag self-updates from that tag: `dev-latest`

@@ -28,14 +28,14 @@ var ErrRestartRequired = errors.New("update installed; restart required")
 var Commit = "dev"
 
 const (
-	defaultUpdateRepo     = "mikus-loli/3x-ui"
+	defaultUpdateRepo     = "mikus-loli/xui-agent"
 	defaultUpdateTag      = "dev-latest"
 	updateCheckInterval   = 6 * time.Hour
 	updateHTTPTimeout     = 60 * time.Second
 	maxUpdateAssetSize    = int64(256 << 20)
 	githubAPIBase         = "https://api.github.com"
 	updateStagePrefix     = ".xui-agent-update."
-	updateAssetNameFormat = "x-ui-%s-%s.tar.gz"
+	updateAssetNameFormat = "xui-agent-%s-%s.tar.gz"
 )
 
 type ghRelease struct {
@@ -328,7 +328,7 @@ func extractTarball(work, tarball string) (string, error) {
 			}
 		}
 	}
-	src := filepath.Join(work, "x-ui")
+	src := filepath.Join(work, "xui-agent")
 	required := []string{
 		filepath.Join(src, "xui-agent"),
 		filepath.Join(src, "bin", xrayTarballName()),

@@ -38,7 +38,7 @@ type tarEntry struct {
 }
 
 // writeTarball builds the release archive layout extractTarball expects: every
-// entry is a regular file under the "x-ui" root.
+// entry is a regular file under the "xui-agent" root.
 func writeTarball(t *testing.T, entries []tarEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -165,13 +165,13 @@ func TestVerifyChecksumAllowsMissingSidecar(t *testing.T) {
 
 func TestFindAsset(t *testing.T) {
 	rel := &ghRelease{Assets: []ghAsset{
-		{Name: "x-ui-linux-amd64.tar.gz"},
-		{Name: "x-ui-linux-arm64.tar.gz"},
+		{Name: "xui-agent-linux-amd64.tar.gz"},
+		{Name: "xui-agent-linux-arm64.tar.gz"},
 	}}
-	if a, ok := findAsset(rel, "x-ui-linux-arm64.tar.gz"); !ok || a.Name != "x-ui-linux-arm64.tar.gz" {
+	if a, ok := findAsset(rel, "xui-agent-linux-arm64.tar.gz"); !ok || a.Name != "xui-agent-linux-arm64.tar.gz" {
 		t.Fatalf("findAsset arm64 = %+v, %v, want the arm64 asset", a, ok)
 	}
-	if a, ok := findAsset(rel, "x-ui-darwin-amd64.tar.gz"); ok {
+	if a, ok := findAsset(rel, "xui-agent-darwin-amd64.tar.gz"); ok {
 		t.Fatalf("findAsset for a missing asset returned %+v, want false", a)
 	}
 }
@@ -192,10 +192,10 @@ func TestInstallUpdateReplacesAgentXrayAndGeo(t *testing.T) {
 	}
 
 	tarball := writeTarball(t, []tarEntry{
-		{"x-ui/xui-agent", []byte("NEW-AGENT")},
-		{"x-ui/bin/" + xrayName, []byte("NEW-XRAY")},
-		{"x-ui/bin/geoip.dat", []byte("NEW-GEOIP")},
-		{"x-ui/bin/geosite.dat", []byte("NEW-GEOSITE")},
+		{"xui-agent/xui-agent", []byte("NEW-AGENT")},
+		{"xui-agent/bin/" + xrayName, []byte("NEW-XRAY")},
+		{"xui-agent/bin/geoip.dat", []byte("NEW-GEOIP")},
+		{"xui-agent/bin/geosite.dat", []byte("NEW-GEOSITE")},
 	})
 	sum := sha256Hex(tarball)
 

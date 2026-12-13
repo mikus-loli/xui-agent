@@ -5,5 +5,5 @@ package agent
 import "runtime"
 
 // releasePlatform names this host's release asset; install-agent.sh's arch()
-// uses the same labels. Only 32-bit ARM splits via GOARM (see _arm.go).
+// uses the same labels. 32-bit ARM splits via the armv5/armv6 build tags.
 func releasePlatform() string { return runtime.GOARCH }

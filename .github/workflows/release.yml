@@ -52,13 +52,13 @@ jobs:
           export CGO_ENABLED=0
           export GOOS=linux
           export GOARCH=${{ matrix.platform }}
-          # armv5/armv6 are custom build tags (Go 1.27 dropped the goarm
-          # constraint); armv7 and the rest need no tag.
+          # armv5/armv6/armv7 are all GOARCH=arm; the tag picks the asset name
+          # and GOARM picks the instruction set the binary actually needs.
           TAGS=""
           case "${{ matrix.platform }}" in
-            armv7|amd64|arm64|386|s390x) ;;
-            armv6) TAGS="armv6" ;;
-            armv5) TAGS="armv5" ;;
+            armv7) export GOARCH=arm; export GOARM=7 ;;
+            armv6) export GOARCH=arm; export GOARM=6; TAGS="armv6" ;;
+            armv5) export GOARCH=arm; export GOARM=5; TAGS="armv5" ;;
             arm)   export GOARCH=arm ;;
           esac
           # Stamp the commit into per-commit (dev channel) builds only; tagged

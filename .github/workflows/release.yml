@@ -66,6 +66,8 @@ jobs:
           LDFLAGS="-w -s"
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
             LDFLAGS="$LDFLAGS -X github.com/mikus-loli/xui-agent/internal/agent.Commit=${GITHUB_SHA::8}"
+          else
+            LDFLAGS="$LDFLAGS -X github.com/mikus-loli/xui-agent/internal/agent.Version=${GITHUB_REF_NAME#v}"
           fi
           # Build straight into the bundle dir: the tarball root is xui-agent/,
           # so a bare -o xui-agent would make the later mkdir collide.

@@ -17,6 +17,10 @@ DATA_DIR="/etc/x-ui-agent"
 TAG="dev-latest"
 REPO="mikus-loli/xui-agent"
 LOG_LEVEL="warning"
+DOCKER=false
+CONTAINER_NAME="x-ui-agent"
+# Where the data dir appears inside the container; the host copy is mounted here.
+CONTAINER_DATA_DIR="/etc/x-ui-agent"
 
 usage() {
     cat <<EOF
@@ -35,6 +39,8 @@ Options:
   --repo <owner/repo>   GitHub repo the release comes from
                         (default: mikus-loli/xui-agent)
   --log-level <level>   Agent log level (default: warning)
+  --docker              Run the agent in a container on the host network so
+                        the node's inbound ports stay reachable from outside
   --help                Show this help
 
 Example:
@@ -50,6 +56,7 @@ while [[ $# -gt 0 ]]; do
         --tag)       TAG="${2:?--tag requires a value}"; shift 2 ;;
         --repo)      REPO="${2:?--repo requires a value}"; shift 2 ;;
         --log-level) LOG_LEVEL="${2:?--log-level requires a value}"; shift 2 ;;
+        --docker)    DOCKER=true; shift ;;
         --help | -h) usage; exit 0 ;;
         *)
             echo -e "${red}Unknown option: $1${plain}" >&2
@@ -122,6 +129,13 @@ mkdir -p "${DATA_DIR}"
 DATA_DIR=$(realpath "${DATA_DIR}")
 work_dir=$(mktemp -d "${DATA_DIR}/.xui-agent-install.XXXXXX")
 trap 'rm -rf "$work_dir"' EXIT
+# Inside the container the data dir is always mounted at CONTAINER_DATA_DIR, so
+# the generated config has to name container paths, not the host's.
+CONFIG_DATA_DIR="${DATA_DIR}"
+if [[ "${DOCKER}" == "true" ]]; then
+    AGENT_BIN="${DATA_DIR}/xui-agent"
+    CONFIG_DATA_DIR="${CONTAINER_DATA_DIR}"
+fi
 
 echo -e "${blue}Downloading ${TARBALL} from ${REPO} (${TAG})...${plain}"
 http_code=$(curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -w '%{http_code}' -o "${work_dir}/${TARBALL}" "${URL}") || true
@@ -165,13 +179,58 @@ cat > "${DATA_DIR}/config.json" <<EOF
 {
   "server": "${SERVER}",
   "token": "${TOKEN}",
-  "dataDir": "${DATA_DIR}",
-  "xrayPath": "${DATA_DIR}/bin/xray",
+  "dataDir": "${CONFIG_DATA_DIR}",
+  "xrayPath": "${CONFIG_DATA_DIR}/bin/xray",
   "logLevel": "${LOG_LEVEL}"
 }
 EOF
 # The config holds the enrollment token; keep it owner-only.
 chmod 600 "${DATA_DIR}/config.json"
+
+if [[ "${DOCKER}" == "true" ]]; then
+    if ! command -v docker >/dev/null 2>&1; then
+        echo -e "${red}Docker mode needs the docker CLI on this host.${plain}" >&2
+        exit 1
+    fi
+    if ! docker info >/dev/null 2>&1; then
+        echo -e "${red}The docker daemon is not reachable.${plain}" >&2
+        exit 1
+    fi
+    # A host-network container binds the node's inbound ports directly. A bridge
+    # network would hide them: inbound ports are created later and are not known
+    # here, so publishing them one by one cannot work.
+    image="xui-agent-runtime:$(printf '%s' "${TAG}" | tr -c 'a-z0-9_.-' '-' | sed -e 's/-\+$//')"
+    ctx="${work_dir}/dockerctx"
+    mkdir -p "${ctx}"
+    cat > "${ctx}/Dockerfile" <<'EOF'
+FROM alpine:3
+RUN apk add --no-cache ca-certificates tzdata
+ENTRYPOINT ["/etc/x-ui-agent/xui-agent", "-config", "/etc/x-ui-agent/config.json"]
+EOF
+    echo -e "${blue}Building runtime image ${image}...${plain}"
+    docker build -q -t "${image}" "${ctx}" >/dev/null
+    if systemctl is-active --quiet x-ui-agent 2>/dev/null; then
+        echo -e "${yellow}A native x-ui-agent service is running; stopping it so the container can bind the ports.${plain}"
+        systemctl disable --now x-ui-agent >/dev/null 2>&1 || true
+    fi
+    docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+    docker run -d --name "${CONTAINER_NAME}" \
+        --network host \
+        --restart unless-stopped \
+        --ulimit nofile=1048576:1048576 \
+        -v "${DATA_DIR}:${CONTAINER_DATA_DIR}" \
+        "${image}" >/dev/null
+
+    echo ""
+    echo -e "${green}3x-ui agent installed in a container (host network).${plain}"
+    echo -e "  Data dir:   ${DATA_DIR} (mounted at ${CONTAINER_DATA_DIR})"
+    echo -e "  Config:     ${DATA_DIR}/config.json"
+    echo -e "  Container:  ${CONTAINER_NAME} (${image})"
+    echo ""
+    echo -e "  Check status: ${blue}docker inspect ${CONTAINER_NAME}${plain}"
+    echo -e "  Follow logs:  ${blue}docker logs -f ${CONTAINER_NAME}${plain}"
+    exit 0
+fi
 
 cat > "${SERVICE_FILE}" <<EOF
 [Unit]

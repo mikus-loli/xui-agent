@@ -14,7 +14,7 @@ import (
 	"github.com/mikus-loli/xui-agent/agentproto"
 )
 
-// Version is stamped by the release build.
+// Version is stamped by the release build from its version tag.
 var Version = "dev"
 
 type Agent struct {
@@ -116,7 +116,6 @@ func (a *Agent) enroll(ctx context.Context) error {
 		Token:    a.cfg.Token,
 		Hostname: hostname,
 		Version:  Version,
-		Commit:   Commit,
 		OS:       runtime.GOOS,
 		Arch:     runtime.GOARCH,
 		GUID:     guid,
@@ -185,7 +184,6 @@ func (a *Agent) syncOnce(ctx context.Context) error {
 		NodeId:          a.st.NodeId,
 		Guid:            a.st.Guid,
 		Version:         Version,
-		Commit:          Commit,
 		OS:              runtime.GOOS,
 		Arch:            runtime.GOARCH,
 		XrayVersion:     xrayVersion,

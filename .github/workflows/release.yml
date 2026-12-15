@@ -2,20 +2,10 @@ name: Release xui-agent
 
 on:
   workflow_dispatch:
-  # main (rolling dev channel) and version tags ship binaries; build any other
-  # branch on demand via workflow_dispatch.
+  # Only version tags publish releases; manual runs build artifacts for testing.
   push:
-    branches:
-      - main
     tags:
       - "v*.*.*"
-    paths:
-      - "**.go"
-      - "go.mod"
-      - "go.sum"
-      - "install-agent.sh"
-      - "Dockerfile"
-      - ".github/workflows/release.yml"
 
 jobs:
   build:
@@ -61,12 +51,9 @@ jobs:
             armv5) export GOARCH=arm; export GOARM=5; TAGS="armv5" ;;
             arm)   export GOARCH=arm ;;
           esac
-          # Stamp the commit into per-commit (dev channel) builds only; tagged
-          # stable releases stay unstamped so the agent never self-updates.
+          # Tagged releases stamp their version so the agent can self-update.
           LDFLAGS="-w -s"
-          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            LDFLAGS="$LDFLAGS -X github.com/mikus-loli/xui-agent/internal/agent.Commit=${GITHUB_SHA::8}"
-          else
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             LDFLAGS="$LDFLAGS -X github.com/mikus-loli/xui-agent/internal/agent.Version=${GITHUB_REF_NAME#v}"
           fi
           # Build straight into the bundle dir: the tarball root is xui-agent/,
@@ -120,64 +107,3 @@ jobs:
           file_glob: true
           overwrite: true
           prerelease: false
-
-  # =================================
-  # Publish rolling dev release
-  # =================================
-  # Force-moves a single fixed-tag pre-release `dev-latest` to the new commit on
-  # every push to main. The agent's update channel installs from this tag;
-  # `--latest=false` keeps releases/latest pointing at the real stable tag.
-  publish-dev:
-    name: Publish rolling dev release
-    needs: [build]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    # Serialize racing pushes; never cancel an in-flight upload, or the dev
-    # release could be left with a partial asset set.
-    concurrency:
-      group: dev-release
-      cancel-in-progress: false
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Download all build artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: dev-artifacts
-          merge-multiple: true
-
-      - name: Publish dev-latest pre-release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          set -e
-          retry() {
-            for i in 1 2 3 4 5; do
-              "$@" && return 0
-              echo "attempt $i failed: ${*:1:3}" >&2
-              sleep $((i * 5))
-            done
-            return 1
-          }
-          short="${COMMIT::8}"
-          notes="Rolling development build — installs via the agent's Dev update channel.
-
-          commit=${COMMIT}
-          built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-
-          Automated per-commit build from main. Not a stable release."
-
-          git tag -f dev-latest "${COMMIT}"
-          retry git push -f origin refs/tags/dev-latest
-
-          if ! retry gh release edit dev-latest --prerelease --latest=false \
-              --title "Dev build ${short}" --notes "${notes}"; then
-            retry gh release create dev-latest --prerelease --latest=false \
-              --target "${COMMIT}" --title "Dev build ${short}" --notes "${notes}"
-          fi
-
-          retry gh release upload dev-latest dev-artifacts/*.tar.gz dev-artifacts/*.sha256 --clobber

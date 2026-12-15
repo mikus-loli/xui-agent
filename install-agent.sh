@@ -14,7 +14,7 @@ SERVICE_FILE="${XUI_AGENT_SERVICE:=/etc/systemd/system/x-ui-agent.service}"
 SERVER=""
 TOKEN=""
 DATA_DIR="/etc/x-ui-agent"
-TAG="dev-latest"
+TAG=""
 REPO="mikus-loli/xui-agent"
 LOG_LEVEL="warning"
 DOCKER=false
@@ -35,7 +35,7 @@ Required:
 
 Options:
   --data-dir <dir>      Agent data directory (default: /etc/x-ui-agent)
-  --tag <tag>           Release tag to install (default: dev-latest)
+  --tag <tag>           Release tag to install (default: latest stable)
   --repo <owner/repo>   GitHub repo the release comes from
                         (default: mikus-loli/xui-agent)
   --log-level <level>   Agent log level (default: warning)
@@ -121,7 +121,8 @@ verify_release_checksum() {
 }
 
 TARBALL="xui-agent-linux-${ARCH}.tar.gz"
-URL="https://github.com/${REPO}/releases/download/${TAG}/${TARBALL}"
+RELEASE="${TAG:-latest}"
+URL="https://github.com/${REPO}/releases/${RELEASE}/download/${TARBALL}"
 
 # Stage the archive on the install target's filesystem, not /tmp: the bundle
 # carries the full panel too, and a small tmpfs /tmp cannot hold it.
@@ -137,11 +138,15 @@ if [[ "${DOCKER}" == "true" ]]; then
     CONFIG_DATA_DIR="${CONTAINER_DATA_DIR}"
 fi
 
-echo -e "${blue}Downloading ${TARBALL} from ${REPO} (${TAG})...${plain}"
+echo -e "${blue}Downloading ${TARBALL} from ${REPO} (${TAG:-latest stable})...${plain}"
 http_code=$(curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -w '%{http_code}' -o "${work_dir}/${TARBALL}" "${URL}") || true
 if [[ "${http_code}" != "200" ]]; then
     echo -e "${red}Downloading ${TARBALL} failed (HTTP ${http_code:-000}).${plain}"
-    echo -e "${red}Check that tag ${TAG} exists in ${REPO} (e.g. dev-latest may not be published yet) and that this node can reach GitHub.${plain}"
+    if [[ -n "${TAG}" ]]; then
+        echo -e "${red}Check that tag ${TAG} exists in ${REPO} and that this node can reach GitHub.${plain}"
+    else
+        echo -e "${red}Check that ${REPO} has a published stable release and that this node can reach GitHub.${plain}"
+    fi
     exit 1
 fi
 if [[ ! -s "${work_dir}/${TARBALL}" ]]; then
@@ -199,7 +204,7 @@ if [[ "${DOCKER}" == "true" ]]; then
     # A host-network container binds the node's inbound ports directly. A bridge
     # network would hide them: inbound ports are created later and are not known
     # here, so publishing them one by one cannot work.
-    image="xui-agent-runtime:$(printf '%s' "${TAG}" | tr -c 'a-z0-9_.-' '-' | sed -e 's/-\+$//')"
+    image="xui-agent-runtime:$(printf '%s' "${RELEASE}" | tr -c 'a-z0-9_.-' '-' | sed -e 's/-\+$//')"
     ctx="${work_dir}/dockerctx"
     mkdir -p "${ctx}"
     cat > "${ctx}/Dockerfile" <<'EOF'

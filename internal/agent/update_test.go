@@ -16,13 +16,13 @@ import (
 	"testing"
 )
 
-// setCommit overrides the build-stamped Commit for one test and restores it, so
-// the self-update gate can be driven without relinking the binary.
-func setCommit(t *testing.T, commit string) {
+// setVersion overrides the build-stamped Version for one test and restores it,
+// so the self-update gate can be driven without relinking the binary.
+func setVersion(t *testing.T, version string) {
 	t.Helper()
-	old := Commit
-	Commit = commit
-	t.Cleanup(func() { Commit = old })
+	old := Version
+	Version = version
+	t.Cleanup(func() { Version = old })
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -62,38 +62,19 @@ func writeTarball(t *testing.T, entries []tarEntry) []byte {
 	return buf.Bytes()
 }
 
-func TestParseReleaseCommit(t *testing.T) {
-	cases := []struct {
-		name, body, want string
-	}{
-		{"dev release body", "panel 3.x\ncommit=abc1234def\n", "abc1234def"},
-		{"lowercases uppercase sha", "commit=DEADBEEF\n", "deadbeef"},
-		{"ignores non-hex", "commit=zzz1234\n", ""},
-		{"ignores sha shorter than seven", "commit=abc12\n", ""},
-		{"missing commit line", "no commit here\n", ""},
-		{"empty body", "", ""},
-		{"first commit line wins", "commit=aaaa111\ncommit=bbbb222\n", "aaaa111"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := parseReleaseCommit(tc.body); got != tc.want {
-				t.Fatalf("parseReleaseCommit(%q) = %q, want %q", tc.body, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestUpdateNeeded(t *testing.T) {
-	setCommit(t, "abc1234")
 	cases := []struct {
 		name, current, latest string
 		want                  bool
 	}{
-		{"different commit", "abc1234", "def5678", true},
-		{"same commit", "abc1234", "abc1234", false},
-		{"unstamped agent takes a stamped release", "", "def5678", true},
-		{"release carries no commit", "abc1234", "", false},
-		{"both empty", "", "", false},
+		{"newer release", "0.1.0", "v0.1.1", true},
+		{"newer release without v", "0.1.0", "0.1.1", true},
+		{"same release", "0.1.1", "v0.1.1", false},
+		{"older release", "0.2.0", "v0.1.9", false},
+		{"unstamped version", "dev", "v0.1.1", false},
+		{"missing version", "", "v0.1.1", false},
+		{"release tag is not semver", "0.1.0", "nightly", false},
+		{"prerelease tag", "0.1.0", "v0.1.1-rc1", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,10 +85,31 @@ func TestUpdateNeeded(t *testing.T) {
 	}
 }
 
-func TestUpdateNeededSkipsUnstampedBuild(t *testing.T) {
-	setCommit(t, "dev")
-	if updateNeeded("abc1234", "def5678") {
-		t.Fatal("an unstamped dev build reported an update; it must never self-update")
+func TestFetchGitHubReleaseLatestAndPinned(t *testing.T) {
+	old := githubAPIBase
+	t.Cleanup(func() { githubAPIBase = old })
+
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		fmt.Fprint(w, `{"tag_name":"v0.1.2","assets":[]}`)
+	}))
+	defer srv.Close()
+	githubAPIBase = srv.URL
+
+	rel, err := fetchGitHubRelease(context.Background(), "owner/repo", "")
+	if err != nil {
+		t.Fatalf("fetch latest release: %v", err)
+	}
+	if rel.TagName != "v0.1.2" {
+		t.Fatalf("latest tag = %q, want v0.1.2", rel.TagName)
+	}
+	if _, err := fetchGitHubRelease(context.Background(), "owner/repo", "v0.1.2"); err != nil {
+		t.Fatalf("fetch pinned release: %v", err)
+	}
+	want := []string{"/repos/owner/repo/releases/latest", "/repos/owner/repo/releases/tags/v0.1.2"}
+	if len(paths) != len(want) || paths[0] != want[0] || paths[1] != want[1] {
+		t.Fatalf("paths = %v, want %v", paths, want)
 	}
 }
 
@@ -212,7 +214,7 @@ func TestInstallUpdateReplacesAgentXrayAndGeo(t *testing.T) {
 	defer srv.Close()
 
 	assetName := releaseAssetName()
-	rel := &ghRelease{TagName: "dev-latest", Body: "commit=def5678\n", Assets: []ghAsset{
+	rel := &ghRelease{TagName: "v0.1.1", Assets: []ghAsset{
 		{Name: assetName, BrowserDownloadURL: srv.URL + "/tarball", Size: len(tarball)},
 		{Name: assetName + ".sha256", BrowserDownloadURL: srv.URL + "/sidecar"},
 	}}
@@ -264,19 +266,19 @@ func TestInstallUpdateReplacesAgentXrayAndGeo(t *testing.T) {
 }
 
 func TestCheckForUpdateInstallsWhenBehind(t *testing.T) {
-	setCommit(t, "abc1234")
+	setVersion(t, "0.1.0")
 	cfg := testConfig(t)
 	cfg.UpdateRepo = "owner/repo"
-	cfg.UpdateTag = "dev-latest"
+	cfg.UpdateTag = ""
 	a := New(cfg)
 
 	var installCalls int
 	a.upd = updateDeps{
 		fetchRelease: func(ctx context.Context, repo, tag string) (*ghRelease, error) {
-			if repo != "owner/repo" || tag != "dev-latest" {
-				t.Fatalf("fetchRelease got %q@%q, want owner/repo@dev-latest", repo, tag)
+			if repo != "owner/repo" || tag != "" {
+				t.Fatalf("fetchRelease got %q@%q, want owner/repo latest", repo, tag)
 			}
-			return &ghRelease{TagName: "dev-latest", Body: "commit=def5678\n", Assets: []ghAsset{{Name: releaseAssetName()}}}, nil
+			return &ghRelease{TagName: "v0.1.1", Assets: []ghAsset{{Name: releaseAssetName()}}}, nil
 		},
 		install: func(ctx context.Context, cfg *Config, rel *ghRelease, asset ghAsset) error {
 			installCalls++
@@ -299,23 +301,23 @@ func TestCheckForUpdateInstallsWhenBehind(t *testing.T) {
 func TestCheckForUpdateSkips(t *testing.T) {
 	cases := []struct {
 		name       string
-		commit     string
+		version    string
 		autoUpdate *bool
 		rel        *ghRelease
 		fetchErr   error
 		wantErr    bool
 		wantFetch  bool
 	}{
-		{"autoUpdate disabled", "abc1234", boolPtr(false), nil, nil, false, false},
+		{"autoUpdate disabled", "0.1.0", boolPtr(false), nil, nil, false, false},
 		{"unstamped dev build", "dev", nil, nil, nil, false, false},
-		{"already current", "abc1234", nil, &ghRelease{Body: "commit=abc1234\n"}, nil, false, true},
-		{"release carries no commit", "abc1234", nil, &ghRelease{Body: "stable\n"}, nil, false, true},
-		{"release lacks the asset", "abc1234", nil, &ghRelease{TagName: "dev-latest", Body: "commit=def5678\n", Assets: []ghAsset{{Name: "other.tar.gz"}}}, nil, true, true},
-		{"fetch fails", "abc1234", nil, nil, errors.New("api down"), true, true},
+		{"already current", "0.1.1", nil, &ghRelease{TagName: "v0.1.1"}, nil, false, true},
+		{"release is older", "0.2.0", nil, &ghRelease{TagName: "v0.1.0"}, nil, false, true},
+		{"release lacks the asset", "0.1.0", nil, &ghRelease{TagName: "v0.1.1", Assets: []ghAsset{{Name: "other.tar.gz"}}}, nil, true, true},
+		{"fetch fails", "0.1.0", nil, nil, errors.New("api down"), true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			setCommit(t, tc.commit)
+			setVersion(t, tc.version)
 			cfg := testConfig(t)
 			cfg.AutoUpdate = tc.autoUpdate
 			a := New(cfg)
@@ -360,8 +362,8 @@ func TestNormalizeFillsUpdateDefaults(t *testing.T) {
 	if cfg.UpdateRepo != defaultUpdateRepo {
 		t.Fatalf("UpdateRepo = %q, want %q", cfg.UpdateRepo, defaultUpdateRepo)
 	}
-	if cfg.UpdateTag != defaultUpdateTag {
-		t.Fatalf("UpdateTag = %q, want %q", cfg.UpdateTag, defaultUpdateTag)
+	if cfg.UpdateTag != "" {
+		t.Fatalf("UpdateTag = %q, want empty so the latest stable release is followed", cfg.UpdateTag)
 	}
 	if !cfg.updateEnabled() {
 		t.Fatal("a nil AutoUpdate should default to enabled")

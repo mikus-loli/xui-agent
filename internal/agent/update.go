@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,24 +24,19 @@ import (
 // maps it to exit code 42 so systemd Restart=always brings the new binary up.
 var ErrRestartRequired = errors.New("update installed; restart required")
 
-// Commit is stamped by the dev-channel release build. An unstamped "dev" build
-// never self-updates, mirroring Komari's unparseable-version skip.
-var Commit = "dev"
-
 const (
 	defaultUpdateRepo     = "mikus-loli/xui-agent"
-	defaultUpdateTag      = "dev-latest"
 	updateCheckInterval   = 6 * time.Hour
 	updateHTTPTimeout     = 60 * time.Second
 	maxUpdateAssetSize    = int64(256 << 20)
-	githubAPIBase         = "https://api.github.com"
 	updateStagePrefix     = ".xui-agent-update."
 	updateAssetNameFormat = "xui-agent-%s-%s.tar.gz"
 )
 
+var githubAPIBase = "https://api.github.com"
+
 type ghRelease struct {
 	TagName string    `json:"tag_name"`
-	Body    string    `json:"body"`
 	Assets  []ghAsset `json:"assets"`
 }
 
@@ -60,20 +56,17 @@ func defaultUpdateDeps() updateDeps {
 	return updateDeps{fetchRelease: fetchGitHubRelease, install: installUpdate}
 }
 
-// checkForUpdate compares this build's commit to the tracked release's and, when
-// behind, installs the new agent/xray/geo and reports whether to restart. The
-// rolling dev channel is commit-keyed, not semver, so this mirrors Komari's
-// snapshot path (current != latest) rather than its version comparison.
+// checkForUpdate follows the latest stable release (or the pinned tag) and,
+// when its version is newer than this build, installs the new agent/xray/geo.
 func (a *Agent) checkForUpdate(ctx context.Context) (bool, error) {
 	if runtime.GOOS != "linux" || !a.cfg.updateEnabled() || !selfUpdateStamped() {
 		return false, nil
 	}
 	rel, err := a.upd.fetchRelease(ctx, a.cfg.UpdateRepo, a.cfg.UpdateTag)
 	if err != nil {
-		return false, fmt.Errorf("update: fetch %s@%s: %w", a.cfg.UpdateRepo, a.cfg.UpdateTag, err)
+		return false, fmt.Errorf("update: fetch %s@%s: %w", a.cfg.UpdateRepo, updateRef(a.cfg.UpdateTag), err)
 	}
-	latest := parseReleaseCommit(rel.Body)
-	if !updateNeeded(Commit, latest) {
+	if !updateNeeded(Version, rel.TagName) {
 		return false, nil
 	}
 	asset, ok := findAsset(rel, releaseAssetName())
@@ -83,8 +76,15 @@ func (a *Agent) checkForUpdate(ctx context.Context) (bool, error) {
 	if err := a.upd.install(ctx, a.cfg, rel, asset); err != nil {
 		return false, err
 	}
-	a.logf("updated to %s (%s); restarting into the new build", rel.TagName, latest)
+	a.logf("updated to %s; restarting into the new build", rel.TagName)
 	return true, nil
+}
+
+func updateRef(tag string) string {
+	if tag == "" {
+		return "latest"
+	}
+	return tag
 }
 
 func fetchGitHubRelease(ctx context.Context, repo, tag string) (*ghRelease, error) {
@@ -92,8 +92,12 @@ func fetchGitHubRelease(ctx context.Context, repo, tag string) (*ghRelease, erro
 	if err != nil {
 		return nil, err
 	}
-	endpoint := fmt.Sprintf("%s/repos/%s/%s/releases/tags/%s",
-		githubAPIBase, url.PathEscape(owner), url.PathEscape(name), url.PathEscape(tag))
+	ref := "latest"
+	if tag != "" {
+		ref = "tags/" + url.PathEscape(tag)
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/%s/releases/%s",
+		githubAPIBase, url.PathEscape(owner), url.PathEscape(name), ref)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -127,26 +131,48 @@ func splitRepo(slug string) (string, string, error) {
 	return parts[0], parts[1], nil
 }
 
-// parseReleaseCommit pulls the commit out of the dev release body ("commit=<sha>");
-// a stable release carries no such line, so this returns "" and the agent stands.
-func parseReleaseCommit(body string) string {
-	for _, line := range strings.Split(body, "\n") {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "commit=")
-		if !ok {
-			continue
-		}
-		commit := strings.TrimSpace(rest)
-		if validHex(commit) && len(commit) >= 7 && len(commit) <= 40 {
-			return strings.ToLower(commit)
-		}
-	}
-	return ""
+func selfUpdateStamped() bool {
+	_, ok := parseVersion(Version)
+	return ok
 }
 
-func selfUpdateStamped() bool { return Commit != "" && Commit != "dev" }
+// parseVersion reads a "major.minor.patch" version, with or without the
+// leading v of a release tag; anything else (e.g. an unstamped "dev") is invalid.
+func parseVersion(s string) ([3]int, bool) {
+	var v [3]int
+	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return v, false
+	}
+	for i, p := range parts {
+		if p == "" || strings.IndexFunc(p, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+			return v, false
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return v, false
+		}
+		v[i] = n
+	}
+	return v, true
+}
 
 func updateNeeded(current, latest string) bool {
-	return selfUpdateStamped() && latest != "" && current != latest
+	cur, ok := parseVersion(current)
+	if !ok {
+		return false
+	}
+	lat, ok := parseVersion(latest)
+	if !ok {
+		return false
+	}
+	for i := range cur {
+		if lat[i] != cur[i] {
+			return lat[i] > cur[i]
+		}
+	}
+	return false
 }
 
 func releaseAssetName() string {

@@ -80,9 +80,6 @@ func (c *Config) normalize() error {
 	if strings.TrimSpace(c.UpdateRepo) == "" {
 		c.UpdateRepo = defaultUpdateRepo
 	}
-	if strings.TrimSpace(c.UpdateTag) == "" {
-		c.UpdateTag = defaultUpdateTag
-	}
 	return nil
 }
 

@@ -24,8 +24,8 @@ Xray core and geo data under `/etc/x-ui-agent/bin/`, writes
 `/etc/x-ui-agent/config.json` (mode 0600) and enables the
 `x-ui-agent.service` systemd unit.
 
-`--tag` selects the release to install and `--repo` points elsewhere; both
-default to this repository and `dev-latest`.
+`--tag` selects the release to install and `--repo` points elsewhere; the
+default is the latest stable release in this repository.
 
 ## Configuration
 
@@ -40,18 +40,17 @@ default to this repository and `dev-latest`.
 | `logLevel` | `debug`, `info`, `warning` or `error`. |
 | `insecureSkipTls` | Skip TLS verification (self-signed setups). |
 | `caCertFile` | Extra CA bundle to trust. |
-| `updateRepo` / `updateTag` | Release channel, `mikus-loli/xui-agent@dev-latest` by default. |
+| `updateRepo` / `updateTag` | Release repo and optional pinned tag; empty `updateTag` follows the latest stable release in `mikus-loli/xui-agent`. |
 | `autoUpdate` | `false` pins the installed build; default is enabled. |
 
 ## Releases and updates
 
-- A push to `main` that touches the code republishes the rolling pre-release tag
-  `dev-latest` with per-commit builds for `amd64`, `arm64`, `armv7`, `armv6`, `armv5`, `386`
-  and `s390x`, bundling the matching Xray core and geo data.
-- Tags matching `v*.*.*` publish a stable release from that commit.
-- An agent installed from a given tag self-updates from that tag: `dev-latest`
-  follows the dev channel, a `vX.Y.Z` install stays on its release line.
-  Per-commit builds stamp the commit, so the panel shows what each node runs.
+- Tags matching `v*.*.*` publish a stable release with builds for `amd64`,
+  `arm64`, `armv7`, `armv6`, `armv5`, `386` and `s390x`, bundling the matching
+  Xray core and geo data.
+- Release builds stamp their version tag. An agent with `updateTag` empty
+  follows newer stable releases; pinning a tag stops updates beyond that tag.
+- Builds without a stamped version (local builds) never self-update.
 
 Tarballs contain `xui-agent/xui-agent`, `xui-agent/bin/xray-linux-<arch>`,
 `xui-agent/bin/geoip.dat` and `xui-agent/bin/geosite.dat`.
@@ -75,8 +74,8 @@ go test ./...
 gofmt -l .
 ```
 
-CI runs the formatting check, `go vet`, the tests and a build on every push and
-pull request; the release workflow builds the binary matrix.
+CI runs the formatting check, `go vet`, the tests and a build; the release
+workflow builds and publishes the binary matrix for version tags.
 
 ## License
 

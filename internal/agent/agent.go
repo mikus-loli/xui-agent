@@ -150,9 +150,8 @@ func (a *Agent) syncOnce(ctx context.Context) error {
 	}
 	state, statusMessage, _, apiPort := a.xray.Status()
 	running := state == "running"
-	// A sample is written to state before it is sent and only replaced once the
-	// master acknowledges it, so a crash or lost response can neither lose nor
-	// re-bill the traffic in it.
+	// A sample is persisted until the master acks it, so a lost response cannot
+	// re-bill traffic; an empty one proves the core reports nobody online.
 	var sample *agentproto.Sample
 	if apiPort > 0 && a.st.PendingSample == nil {
 		inbounds, clients, online, active, err := a.sampler.Collect(apiPort)
@@ -160,18 +159,16 @@ func (a *Agent) syncOnce(ctx context.Context) error {
 			a.lastXrayError = strings.TrimSpace("stats: " + err.Error())
 		} else {
 			a.lastXrayError = ""
-			if len(inbounds) > 0 || len(clients) > 0 || len(online) > 0 {
-				a.st.PendingSample = &agentproto.Sample{
-					Id:                a.st.LastSampleId + 1,
-					OnlineEmails:      online,
-					ActiveInboundTags: active,
-					InboundTraffics:   inbounds,
-					ClientTraffics:    clients,
-				}
-				a.st.Counters = a.sampler.Counters()
-				if err := a.st.save(a.cfg.statePath()); err != nil {
-					return err
-				}
+			a.st.PendingSample = &agentproto.Sample{
+				Id:                a.st.LastSampleId + 1,
+				OnlineEmails:      online,
+				ActiveInboundTags: active,
+				InboundTraffics:   inbounds,
+				ClientTraffics:    clients,
+			}
+			a.st.Counters = a.sampler.Counters()
+			if err := a.st.save(a.cfg.statePath()); err != nil {
+				return err
 			}
 		}
 	}

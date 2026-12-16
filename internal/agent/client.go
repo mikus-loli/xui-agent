@@ -22,6 +22,10 @@ type APIClient struct {
 	http *http.Client
 }
 
+// ErrUnauthorized marks a rejected agent credential so the sync loop can
+// re-enroll instead of backing off forever.
+var ErrUnauthorized = errors.New("panel rejected agent credential")
+
 func NewAPIClient(cfg *Config) (*APIClient, error) {
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: cfg.InsecureSkipTLS} //nolint:gosec // explicit opt-in
 	if cfg.CACertFile != "" {
@@ -103,6 +107,9 @@ func (c *APIClient) post(ctx context.Context, url, secret string, body any, node
 		_ = json.NewDecoder(limited).Decode(&failure)
 		if failure.Error == "" {
 			failure.Error = resp.Status
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			return fmt.Errorf("%w: panel returned %d: %s", ErrUnauthorized, resp.StatusCode, failure.Error)
 		}
 		return fmt.Errorf("panel returned %d: %s", resp.StatusCode, failure.Error)
 	}

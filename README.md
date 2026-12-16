@@ -45,15 +45,36 @@ default is the latest stable release in this repository.
 
 ## Releases and updates
 
-- Tags matching `v*.*.*` publish a stable release with builds for `amd64`,
-  `arm64`, `armv7`, `armv6`, `armv5`, `386` and `s390x`, bundling the matching
-  Xray core and geo data.
+- Tags matching `vMAJOR.MINOR.PATCH` (exactly three numeric parts, no
+  prerelease suffix) publish a stable release with builds for `amd64`, `arm64`,
+  `armv7`, `armv6`, `armv5`, `386` and `s390x`, bundling the matching Xray core
+  and geo data. The release workflow rejects any other tag before building,
+  because the agent's version parser only accepts three numeric parts.
 - Release builds stamp their version tag. An agent with `updateTag` empty
   follows newer stable releases; pinning a tag stops updates beyond that tag.
 - Builds without a stamped version (local builds) never self-update.
 
 Tarballs contain `xui-agent/xui-agent`, `xui-agent/bin/xray-linux-<arch>`,
 `xui-agent/bin/geoip.dat` and `xui-agent/bin/geosite.dat`.
+
+## Migrating from the removed dev channel
+
+Older agents installed from `dev-latest` self-updated by comparing a `commit=`
+stamp in the release body. That channel no longer exists, so those agents keep
+failing to find `dev-latest` every 6 hours and cannot move to a stable release
+on their own. Migrate each such node in one of two ways:
+
+- Re-enroll the node from the panel and rerun its install command; the
+  installer overwrites `/etc/x-ui-agent/config.json`, installs the latest
+  stable release and restarts `x-ui-agent.service`.
+- Or install any stable tarball manually, remove `"updateTag": "dev-latest"`
+  from `config.json` (`updateTag` empty or missing follows the latest stable
+  release), and restart `x-ui-agent.service`.
+
+If a rolling migration is needed, publish a temporary `dev-latest` prerelease
+whose release body contains `commit=<7-40 hex characters from main>` and whose
+assets come from a stable release. Old agents self-update to it; delete the
+release afterwards.
 
 ## Package layout
 

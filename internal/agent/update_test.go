@@ -138,6 +138,9 @@ func TestVerifyChecksum(t *testing.T) {
 		{"matching checksum", sum + "  asset.tar.gz\n", false},
 		{"mismatched checksum", "deadbeefdeadbeefdeadbeefdeadbeef  asset.tar.gz\n", true},
 		{"non-hex checksum", "nothex  asset.tar.gz\n", true},
+		{"empty checksum", "", true},
+		{"whitespace checksum", "   \n\t  \n", true},
+		{"short checksum", "deadbeef  asset.tar.gz\n", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,18 +156,17 @@ func TestVerifyChecksum(t *testing.T) {
 	}
 }
 
-func TestVerifyChecksumAllowsMissingSidecar(t *testing.T) {
+func TestVerifyChecksumRejectsMissingSidecar(t *testing.T) {
 	dir := t.TempDir()
 	tarball := filepath.Join(dir, "asset.tar.gz")
 	if err := os.WriteFile(tarball, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write tarball: %v", err)
 	}
-	rel := &ghRelease{Assets: nil}
-	if err := verifyChecksum(context.Background(), rel, ghAsset{Name: "asset.tar.gz"}, tarball); err != nil {
-		t.Fatalf("a release without a checksum sidecar should be allowed, got %v", err)
+	rel := &ghRelease{TagName: "v0.1.1", Assets: nil}
+	if err := verifyChecksum(context.Background(), rel, ghAsset{Name: "asset.tar.gz"}, tarball); err == nil {
+		t.Fatal("a release without a checksum sidecar must not skip checksum verification")
 	}
 }
-
 func TestFindAsset(t *testing.T) {
 	rel := &ghRelease{Assets: []ghAsset{
 		{Name: "xui-agent-linux-amd64.tar.gz"},
@@ -181,6 +183,10 @@ func TestFindAsset(t *testing.T) {
 func TestInstallUpdateReplacesAgentXrayAndGeo(t *testing.T) {
 	cfg := testConfig(t)
 	xrayName := xrayTarballName()
+	agentPath := filepath.Join(t.TempDir(), "xui-agent")
+	if err := os.WriteFile(agentPath, []byte("OLD-AGENT"), 0o755); err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
 
 	if err := os.MkdirAll(filepath.Dir(cfg.XrayPath), 0o755); err != nil {
 		t.Fatalf("mkdir bin: %v", err)
@@ -219,15 +225,8 @@ func TestInstallUpdateReplacesAgentXrayAndGeo(t *testing.T) {
 		{Name: assetName + ".sha256", BrowserDownloadURL: srv.URL + "/sidecar"},
 	}}
 
-	// Capture the running binary's path first: installUpdate renames it in
-	// place, and a later os.Executable() would resolve to the .old file.
-	agentPath, err := currentExecutablePath()
-	if err != nil {
-		t.Fatalf("executable path: %v", err)
-	}
-
-	if err := installUpdate(context.Background(), cfg, rel, rel.Assets[0]); err != nil {
-		t.Fatalf("installUpdate: %v", err)
+	if err := installUpdateTo(context.Background(), cfg, rel, rel.Assets[0], agentPath); err != nil {
+		t.Fatalf("installUpdateTo: %v", err)
 	}
 
 	got, err := os.ReadFile(cfg.XrayPath)
@@ -254,6 +253,9 @@ func TestInstallUpdateReplacesAgentXrayAndGeo(t *testing.T) {
 	}
 	if string(gotAgent) != "NEW-AGENT" {
 		t.Fatalf("agent binary = %q, want the staged NEW-AGENT", gotAgent)
+	}
+	if oldAgent, err := os.ReadFile(agentPath + ".old"); err != nil || string(oldAgent) != "OLD-AGENT" {
+		t.Fatalf("agent .old = %q, %v, want OLD-AGENT kept for rollback", oldAgent, err)
 	}
 
 	leftovers, err := filepath.Glob(filepath.Join(cfg.DataDir, updateStagePrefix+"*"))

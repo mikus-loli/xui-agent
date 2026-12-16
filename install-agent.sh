@@ -253,7 +253,9 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload && systemctl enable --now x-ui-agent
+# A reinstall overwrites config.json and the binary, so always (re)start the
+# unit; enable --now alone leaves an already-running agent on the old config.
+systemctl daemon-reload && systemctl enable x-ui-agent && systemctl restart x-ui-agent
 
 echo ""
 echo -e "${green}3x-ui agent installed successfully.${plain}"

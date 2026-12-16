@@ -20,6 +20,7 @@ type State struct {
 	Counters      map[string]int64   `json:"counters,omitempty"`
 	PendingSample *agentproto.Sample `json:"pendingSample,omitempty"`
 	Disabled      bool               `json:"disabled,omitempty"`
+	AckedCommands []int64            `json:"ackedCommandIds,omitempty"`
 }
 
 func LoadState(path string) (*State, error) {

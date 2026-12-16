@@ -27,6 +27,7 @@ type Xray struct {
 
 	mu        sync.Mutex
 	cmd       *exec.Cmd
+	done      chan struct{}
 	waitErr   error
 	running   bool
 	revision  string
@@ -51,19 +52,43 @@ func (x *Xray) Apply(raw []byte, revision string) error {
 	if err := os.MkdirAll(x.cfg.logDir(), 0o750); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(x.cfg.configPath(), sanitized, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(x.cfg.configPath()), ".config-*.json")
+	if err != nil {
 		return err
 	}
-	if err := x.testConfig(); err != nil {
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(sanitized); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := x.testConfig(tmpPath); err != nil {
 		return err
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	oldPort := x.apiPort
 	x.stopLocked()
-	x.apiPort = apiPort
+	if err := os.Rename(tmpPath, x.cfg.configPath()); err != nil {
+		_ = x.startLocked()
+		x.apiPort = oldPort
+		return err
+	}
 	if err := x.startLocked(); err != nil {
 		return err
 	}
+	x.apiPort = apiPort
 	x.revision = revision
 	return nil
 }
@@ -88,8 +113,13 @@ func (x *Xray) HasConfig() bool {
 func (x *Xray) Restart() error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	apiPort := x.apiPort
 	x.stopLocked()
-	return x.startLocked()
+	if err := x.startLocked(); err != nil {
+		return err
+	}
+	x.apiPort = apiPort
+	return nil
 }
 
 func (x *Xray) prepare(raw []byte) ([]byte, int, error) {
@@ -131,10 +161,10 @@ func (x *Xray) prepare(raw []byte) ([]byte, int, error) {
 	return buf.Bytes(), apiPort, nil
 }
 
-func (x *Xray) testConfig() error {
+func (x *Xray) testConfig(configPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, x.cfg.XrayPath, "run", "-test", "-c", x.cfg.configPath()).CombinedOutput()
+	out, err := exec.CommandContext(ctx, x.cfg.XrayPath, "run", "-test", "-c", configPath).CombinedOutput()
 	if err != nil {
 		message := strings.TrimSpace(string(out))
 		if len(message) > 600 {
@@ -167,12 +197,15 @@ func (x *Xray) startLocked() error {
 	}
 	x.logFile = logFile
 	x.cmd = cmd
+	done := make(chan struct{})
+	x.done = done
 	x.running = true
 	x.waitErr = nil
 	x.startedAt = time.Now()
 	cmdCopy := cmd
 	go func() {
 		waitErr := cmdCopy.Wait()
+		close(done)
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		if x.cmd != cmdCopy {
@@ -187,22 +220,27 @@ func (x *Xray) startLocked() error {
 func (x *Xray) stopLocked() {
 	if x.cmd == nil || x.cmd.Process == nil {
 		x.running = false
+		x.apiPort = 0
 		return
 	}
 	cmd := x.cmd
+	done := x.done
 	_ = cmd.Process.Signal(os.Interrupt)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if !x.running {
-			break
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if x.running {
+	} else if x.running {
 		_ = cmd.Process.Kill()
 	}
 	x.running = false
 	x.cmd = nil
+	x.done = nil
+	x.waitErr = nil
+	x.apiPort = 0
 	if x.logFile != nil {
 		_ = x.logFile.Close()
 		x.logFile = nil

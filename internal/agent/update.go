@@ -27,6 +27,7 @@ var ErrRestartRequired = errors.New("update installed; restart required")
 const (
 	defaultUpdateRepo     = "mikus-loli/xui-agent"
 	updateCheckInterval   = 6 * time.Hour
+	updateRetryInterval   = 15 * time.Minute
 	updateHTTPTimeout     = 60 * time.Second
 	maxUpdateAssetSize    = int64(256 << 20)
 	updateStagePrefix     = ".xui-agent-update."
@@ -197,6 +198,16 @@ func findAsset(rel *ghRelease, name string) (ghAsset, bool) {
 // it and atomically replaces xui-agent, xray and the geo data. The previous file
 // is kept as .old for a manual rollback, matching Komari's go-update semantics.
 func installUpdate(ctx context.Context, cfg *Config, rel *ghRelease, asset ghAsset) error {
+	agentPath, err := currentExecutablePath()
+	if err != nil {
+		return err
+	}
+	return installUpdateTo(ctx, cfg, rel, asset, agentPath)
+}
+
+// installUpdateTo is installUpdate with an explicit agent binary destination,
+// so tests can avoid replacing the running test binary.
+func installUpdateTo(ctx context.Context, cfg *Config, rel *ghRelease, asset ghAsset, agentPath string) error {
 	work, err := os.MkdirTemp(cfg.DataDir, updateStagePrefix)
 	if err != nil {
 		return err
@@ -215,15 +226,9 @@ func installUpdate(ctx context.Context, cfg *Config, rel *ghRelease, asset ghAss
 		return err
 	}
 
-	agentPath, err := currentExecutablePath()
-	if err != nil {
-		return err
-	}
-	if err := replaceFile(filepath.Join(src, "xui-agent"), agentPath, 0o755); err != nil {
-		return fmt.Errorf("replace %s: %w", agentPath, err)
-	}
-	if err := replaceFile(filepath.Join(src, "bin", xrayTarballName()), cfg.XrayPath, 0o755); err != nil {
-		return fmt.Errorf("replace %s: %w", cfg.XrayPath, err)
+	replacements := []replacement{
+		{staged: filepath.Join(src, "xui-agent"), dst: agentPath, mode: 0o755},
+		{staged: filepath.Join(src, "bin", xrayTarballName()), dst: cfg.XrayPath, mode: 0o755},
 	}
 	geoDir := filepath.Dir(cfg.XrayPath)
 	for _, geo := range []string{"geoip.dat", "geosite.dat", "geoip_IR.dat", "geosite_IR.dat", "geoip_RU.dat", "geosite_RU.dat"} {
@@ -231,24 +236,95 @@ func installUpdate(ctx context.Context, cfg *Config, rel *ghRelease, asset ghAss
 		if _, err := os.Stat(staged); err != nil {
 			continue
 		}
-		if err := replaceFile(staged, filepath.Join(geoDir, geo), 0o644); err != nil {
-			return fmt.Errorf("replace %s: %w", geo, err)
+		replacements = append(replacements, replacement{staged: staged, dst: filepath.Join(geoDir, geo), mode: 0o644})
+	}
+	return replaceFiles(replacements)
+}
+
+// replaceFiles copies every staged file beside its destination before swapping
+// any of them, then rolls back already-swapped files if a later swap fails. The
+// previous files stay as .old for a manual rollback after success.
+func replaceFiles(replacements []replacement) error {
+	for i, r := range replacements {
+		tmp := r.dst + ".new"
+		if err := copyFileMode(r.staged, tmp, r.mode); err != nil {
+			for _, prev := range replacements[:i] {
+				_ = os.Remove(prev.dst + ".new")
+			}
+			_ = os.Remove(tmp)
+			return err
 		}
 	}
+	type applied struct {
+		dst    string
+		hadOld bool
+	}
+	var done []applied
+	rollback := func() {
+		for i := len(done) - 1; i >= 0; i-- {
+			_ = os.Remove(done[i].dst)
+			if done[i].hadOld {
+				_ = os.Rename(done[i].dst+".old", done[i].dst)
+			}
+		}
+	}
+	for i := range replacements {
+		dst := replacements[i].dst
+		hadOld := false
+		if _, err := os.Stat(dst); err == nil {
+			hadOld = true
+			if err := os.Remove(dst + ".old"); err != nil && !os.IsNotExist(err) {
+				for _, rest := range replacements[i:] {
+					_ = os.Remove(rest.dst + ".new")
+				}
+				rollback()
+				return err
+			}
+			if err := os.Rename(dst, dst+".old"); err != nil {
+				for _, rest := range replacements[i:] {
+					_ = os.Remove(rest.dst + ".new")
+				}
+				rollback()
+				return err
+			}
+		}
+		if err := os.Rename(dst+".new", dst); err != nil {
+			if hadOld {
+				_ = os.Rename(dst+".old", dst)
+			}
+			for _, rest := range replacements[i+1:] {
+				_ = os.Remove(rest.dst + ".new")
+			}
+			rollback()
+			return err
+		}
+		done = append(done, applied{dst: dst, hadOld: hadOld})
+	}
 	return nil
+}
+
+type replacement struct {
+	staged string
+	dst    string
+	mode   os.FileMode
 }
 
 func verifyChecksum(ctx context.Context, rel *ghRelease, asset ghAsset, tarball string) error {
 	sidecar, ok := findAsset(rel, asset.Name+".sha256")
 	if !ok {
-		// No sidecar published for this release; allow, like install-agent.sh's 404.
-		return nil
+		return fmt.Errorf("checksum: release %s has no %s.sha256 sidecar", rel.TagName, asset.Name)
 	}
 	body, err := httpGetBody(ctx, sidecar.BrowserDownloadURL)
 	if err != nil {
 		return fmt.Errorf("checksum: %w", err)
 	}
-	expected := firstField(firstLine(body))
+	expected, err := firstField(firstLine(body))
+	if err != nil {
+		return fmt.Errorf("checksum for %s: %w", asset.Name, err)
+	}
+	if len(expected) != 64 {
+		return fmt.Errorf("checksum for %s: expected 64 hex characters, got %d", asset.Name, len(expected))
+	}
 	actual, err := sha256File(tarball)
 	if err != nil {
 		return err
@@ -369,28 +445,6 @@ func extractTarball(work, tarball string) (string, error) {
 	return src, nil
 }
 
-// replaceFile copies the staged file beside its destination, keeps the current
-// one as .old, then renames the new one into place; a failed rename restores .old.
-func replaceFile(staged, dst string, mode os.FileMode) error {
-	tmp := dst + ".new"
-	if err := copyFileMode(staged, tmp, mode); err != nil {
-		return err
-	}
-	_ = os.Remove(dst + ".old")
-	if _, err := os.Stat(dst); err == nil {
-		if err := os.Rename(dst, dst+".old"); err != nil {
-			os.Remove(tmp)
-			return err
-		}
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Rename(dst+".old", dst)
-		os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
 func copyFileMode(src, dst string, mode os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -462,6 +516,10 @@ func firstLine(s string) string {
 	return s
 }
 
-func firstField(s string) string {
-	return strings.Fields(s)[0]
+func firstField(s string) (string, error) {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return "", errors.New("checksum file is empty")
+	}
+	return fields[0], nil
 }

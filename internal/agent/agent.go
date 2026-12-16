@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +28,7 @@ type Agent struct {
 	stat    SysStat
 
 	ackedCommands []int64
+	restartXray   func() error
 
 	lastFailedRevision string
 	lastFailedAt       time.Time
@@ -35,6 +38,7 @@ type Agent struct {
 
 	upd             updateDeps
 	lastUpdateCheck time.Time
+	lastUpdateOK    bool
 }
 
 func New(cfg *Config) *Agent {
@@ -52,6 +56,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	a.st = state
+	a.ackedCommands = append(a.ackedCommands[:0], state.AckedCommands...)
 	a.sampler.Restore(a.st.Counters)
 	// An orphaned child would keep the inbound and API ports after a restart.
 	defer a.xray.Stop()
@@ -73,13 +78,10 @@ func (a *Agent) Run(ctx context.Context) error {
 			return nil
 		}
 		// A rolling dev build tracks its channel; check on startup and every 6h.
-		if time.Since(a.lastUpdateCheck) >= updateCheckInterval {
-			a.lastUpdateCheck = time.Now()
-			if updated, uerr := a.checkForUpdate(ctx); uerr != nil {
-				a.logf("update check: %v", uerr)
-			} else if updated {
-				return ErrRestartRequired
-			}
+		if updated, uerr := a.maybeCheckForUpdate(ctx, time.Now()); uerr != nil {
+			a.logf("update check: %v", uerr)
+		} else if updated {
+			return ErrRestartRequired
 		}
 		if err != nil {
 			a.logf("sync failed: %v", err)
@@ -101,6 +103,23 @@ func (a *Agent) Run(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// maybeCheckForUpdate runs the update check only when its schedule is due.
+func (a *Agent) maybeCheckForUpdate(ctx context.Context, now time.Time) (bool, error) {
+	if !a.lastUpdateCheck.IsZero() {
+		interval := updateCheckInterval
+		if !a.lastUpdateOK {
+			interval = updateRetryInterval
+		}
+		if now.Sub(a.lastUpdateCheck) < interval {
+			return false, nil
+		}
+	}
+	a.lastUpdateCheck = now
+	updated, err := a.checkForUpdate(ctx)
+	a.lastUpdateOK = err == nil
+	return updated, err
 }
 
 func (a *Agent) enroll(ctx context.Context) error {
@@ -142,6 +161,11 @@ func (a *Agent) enroll(ctx context.Context) error {
 }
 
 func (a *Agent) syncOnce(ctx context.Context) error {
+	if a.st.Secret == "" {
+		if err := a.enroll(ctx); err != nil {
+			return err
+		}
+	}
 	if !a.st.Disabled && a.xray.HasConfig() {
 		if err := a.xray.EnsureRunning(); err != nil {
 			a.lastXrayError = err.Error()
@@ -152,7 +176,7 @@ func (a *Agent) syncOnce(ctx context.Context) error {
 	// A sample is persisted until the master acks it, so a lost response cannot
 	// re-bill traffic; an empty one proves the core reports nobody online.
 	var sample *agentproto.Sample
-	if apiPort > 0 && a.st.PendingSample == nil {
+	if running && apiPort > 0 && a.st.PendingSample == nil {
 		inbounds, clients, online, active, err := a.sampler.Collect(apiPort)
 		if err != nil {
 			a.lastXrayError = strings.TrimSpace("stats: " + err.Error())
@@ -201,6 +225,17 @@ func (a *Agent) syncOnce(ctx context.Context) error {
 	}
 	syncStarted := time.Now()
 	response, err := a.api.Sync(ctx, a.st.Secret, a.st.NodeId, request)
+	if errors.Is(err, ErrUnauthorized) {
+		a.st.Secret = ""
+		if enrollErr := a.enroll(ctx); enrollErr != nil {
+			return enrollErr
+		}
+		request.NodeId = a.st.NodeId
+		request.Guid = a.st.Guid
+		request.Sample = nil
+		sample = nil
+		response, err = a.api.Sync(ctx, a.st.Secret, a.st.NodeId, request)
+	}
 	if err != nil {
 		return err
 	}
@@ -213,6 +248,7 @@ func (a *Agent) syncOnce(ctx context.Context) error {
 		a.xray.Stop()
 		a.sampler.Reset()
 		a.st.Counters = nil
+		a.st.PendingSample = nil
 		a.st.Disabled = true
 		return a.st.save(a.cfg.statePath())
 	}
@@ -224,8 +260,18 @@ func (a *Agent) syncOnce(ctx context.Context) error {
 	if err := a.runCommands(response.Commands); err != nil {
 		a.logf("command failed: %v", err)
 	}
-	// Acked ids travel with the next request; a lost response simply replays them.
-	a.ackedCommands = a.ackedCommands[:0]
+	// Acked ids travel with the next request; only ids actually sent are cleared,
+	// so commands executed in this response still reach the panel next time.
+	if len(request.AckedCommandIds) > 0 {
+		kept := a.ackedCommands[:0]
+		for _, id := range a.ackedCommands {
+			if !slices.Contains(request.AckedCommandIds, id) {
+				kept = append(kept, id)
+			}
+		}
+		a.ackedCommands = kept
+	}
+	a.st.AckedCommands = append(a.st.AckedCommands[:0], a.ackedCommands...)
 	return a.st.save(a.cfg.statePath())
 }
 
@@ -260,14 +306,25 @@ func (a *Agent) applyConfig(response *agentproto.SyncResponse) {
 
 func (a *Agent) runCommands(commands []agentproto.Command) error {
 	for _, command := range commands {
-		a.ackedCommands = append(a.ackedCommands, command.Id)
+		if slices.Contains(a.ackedCommands, command.Id) {
+			continue
+		}
 		switch command.Kind {
 		case agentproto.CommandRestartXray:
-			if err := a.xray.Restart(); err != nil {
+			restart := a.restartXray
+			if restart == nil {
+				restart = a.xray.Restart
+			}
+			if err := restart(); err != nil {
 				a.lastXrayError = err.Error()
 				return err
 			}
 			a.sampler.Reset()
+		}
+		a.ackedCommands = append(a.ackedCommands, command.Id)
+		a.st.AckedCommands = append(a.st.AckedCommands[:0], a.ackedCommands...)
+		if err := a.st.save(a.cfg.statePath()); err != nil {
+			return err
 		}
 	}
 	return nil

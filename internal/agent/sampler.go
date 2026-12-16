@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"slices"
+	"time"
+
 	"github.com/mikus-loli/xui-agent/agentproto"
 	"github.com/mikus-loli/xui-agent/internal/xray"
 )
@@ -8,11 +11,15 @@ import (
 // Sampler reads the core's cumulative counters and turns them into deltas
 // against its own last-seen totals. Counters survive an agent restart, so a
 // restarted agent cannot re-bill traffic the master already applied.
+const activeTagGrace = 20 * time.Second
+
 type Sampler struct {
-	api      xray.XrayAPI
-	port     int
-	started  bool
-	counters map[string]int64
+	api        xray.XrayAPI
+	port       int
+	started    bool
+	counters   map[string]int64
+	activeTags map[string]time.Time
+	now        func() time.Time
 }
 
 func (s *Sampler) Restore(counters map[string]int64) {
@@ -35,6 +42,14 @@ func (s *Sampler) Reset() {
 	s.started = false
 	s.port = 0
 	s.counters = make(map[string]int64)
+	s.activeTags = nil
+}
+
+func (s *Sampler) nowTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // delta returns bytes since the previous poll. A total below the remembered
@@ -58,6 +73,9 @@ func (s *Sampler) Collect(apiPort int) ([]agentproto.TrafficEntry, []agentproto.
 	}
 	if s.counters == nil {
 		s.counters = make(map[string]int64)
+	}
+	if s.activeTags == nil {
+		s.activeTags = make(map[string]time.Time)
 	}
 	if !s.started || s.port != apiPort {
 		s.api.Close()
@@ -86,6 +104,17 @@ func (s *Sampler) Collect(apiPort int) ([]agentproto.TrafficEntry, []agentproto.
 		}
 		inbounds = append(inbounds, agentproto.TrafficEntry{Tag: tr.Tag, Up: up, Down: down})
 		activeTags = append(activeTags, tr.Tag)
+		s.activeTags[tr.Tag] = s.nowTime()
+	}
+	now := s.nowTime()
+	for tag, last := range s.activeTags {
+		if now.Sub(last) >= activeTagGrace {
+			delete(s.activeTags, tag)
+			continue
+		}
+		if !slices.Contains(activeTags, tag) {
+			activeTags = append(activeTags, tag)
+		}
 	}
 	clients := make([]agentproto.ClientTrafficEntry, 0, len(clientTotals))
 	onlineFallback := make([]string, 0, len(clientTotals))

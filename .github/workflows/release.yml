@@ -2,13 +2,29 @@ name: Release xui-agent
 
 on:
   workflow_dispatch:
-  # Only version tags publish releases; manual runs build artifacts for testing.
+  # Only strictly numeric version tags publish; manual runs build artifacts for testing.
   push:
     tags:
       - "v*.*.*"
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The agent's parser only accepts vMAJOR.MINOR.PATCH, so reject other tags before building.
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $TAG must be vMAJOR.MINOR.PATCH with three numeric parts"
+            exit 1
+          fi
+          echo "Release tag $TAG is valid"
+
   build:
+    needs: validate
     permissions:
       contents: write
     strategy:
